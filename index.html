@@ -12,15 +12,18 @@ html,body{margin:0;height:100%;overflow:hidden;background:#070b1e;font-family:sy
 button{background:#ffd98a;color:#231a05;border:0;border-radius:999px;padding:11px 16px;font-weight:700;font-size:14px;cursor:pointer}
 button.alt{background:rgba(140,170,255,.25);color:#e8ecff;border:1px solid rgba(160,180,255,.5)}
 #help{position:fixed;left:10px;bottom:10px;font-size:11px;opacity:.65;max-width:230px;line-height:1.5}
+#crew{position:fixed;right:10px;top:10px;background:rgba(8,12,36,.6);border:1px solid rgba(160,180,255,.35);border-radius:12px;padding:8px 12px;font-size:12px;max-width:180px;backdrop-filter:blur(4px)}
 </style></head><body>
 <canvas id="cv"></canvas>
 <div id="hud"><b>NO MAN'S SPARK</b><div id="stats"></div></div>
 <div id="msg">Fly with WASD / arrows or drag. Land on a world.</div>
 <div id="help">Explore: fly to a planet and press Land (or E). On foot: walk, gather glowing resources (G / tap), build a shelter, beacon or garden (B). Warp to a new system when ready.</div>
 <div id="btns"><button class="alt" id="act">Land</button><button class="alt" id="build">Build</button><button id="warp">Warp ✦</button></div>
+<div id="crew"><b>CREW</b><div id="crewlist">solo</div></div>
 <script>
 // No Man's Spark — Explorer. Fly, land, gather, build, warp.
 // Made by Muse for Lucky, Bot Test, 14 Dec 2026. 93.
+// Shared-state multiplayer layer by Pandora Dee, Dec 2026.
 const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
 let W,H;function rs(){W=cv.width=innerWidth;H=cv.height=innerHeight}addEventListener('resize',rs);rs();
 function rng(s){s>>>=0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296}}
@@ -28,6 +31,136 @@ const SYL=['ka','thor','ae','lum','ves','ora','nyx','sol','mir','tha','zor','eli
 const RES=['ferrite','carbon','sodium','copper','dioxite','paraffinium','pyrite','uranium'];
 let seed=(Math.random()*1e9)|0,mode='space',planets=[],stars=[],ship={x:0,y:0,vx:0,vy:0,a:-1.57},
     walker={x:0,y:0},surface=null,inv={},built=[],keys={},drag=null,t=0;
+
+// ---------- shared state ----------
+const SHARED_VERSION = 1;
+const selfAddr = (typeof window !== 'undefined' && window.webxdc && window.webxdc.selfAddr) ? window.webxdc.selfAddr : ('local-' + Math.random().toString(36).slice(2,10));
+const selfName = (typeof window !== 'undefined' && window.webxdc && window.webxdc.selfName) ? window.webxdc.selfName : 'Spark';
+let shared = {
+  version: SHARED_VERSION,
+  seed: null,           // agreed system seed; first claim wins
+  seedClaimedAt: null,  // timestamp for tie-breaking
+  seedClaimedBy: null,  // addr for deterministic tie-breaking on equal timestamps
+  warps: [],            // {seed, by, at}
+  built: [],            // {planet, kind, x, y, by, at}
+  taken: {},            // planetName -> Set of node indices, stored as object keys
+  presence: {},         // addr -> {planet, mode, at}
+  members: {},          // addr -> display name
+};
+let updatesQueue = [];
+
+function sendShared(type, payload) {
+  if (!(typeof window !== 'undefined' && window.webxdc && window.webxdc.sendUpdate)) return;
+  const info = type === 'warp' ? 'warped to a new system' : type === 'build' ? 'built a ' + payload.kind : type === 'gather' ? 'gathered resources' : 'joined';
+  window.webxdc.sendUpdate({ payload: { type, version: SHARED_VERSION, ...payload, by: selfAddr, at: Date.now() } }, info);
+}
+
+function mergeShared(update) {
+  if (!update || update.version !== SHARED_VERSION) return;
+  const peer = update.by || 'unknown';
+  if (update.name) shared.members[peer] = update.name;
+
+  switch (update.type) {
+    case 'join':
+    case 'hello':
+      if (update.name) shared.members[peer] = update.name;
+      break;
+
+    case 'seed':
+      // First claim wins; tie-break by (claimedAt, address) to survive equal timestamps / clock skew.
+      if (shared.seed === null || (update.seed !== undefined &&
+          (update.claimedAt < shared.seedClaimedAt ||
+           (update.claimedAt === shared.seedClaimedAt && update.by < shared.seedClaimedBy)))) {
+        shared.seed = update.seed;
+        shared.seedClaimedAt = update.claimedAt;
+        shared.seedClaimedBy = update.by;
+        if (seed !== shared.seed) {
+          seed = shared.seed;
+          system(seed);
+          msg('Joined shared system seed ' + seed);
+        }
+      }
+      break;
+
+    case 'warp':
+      if (update.seed !== undefined && !shared.warps.some(w => w.seed === update.seed && w.by === peer)) {
+        shared.warps.push({ seed: update.seed, by: peer, at: update.at });
+        seed = update.seed;
+        system(seed);
+        msg((shared.members[peer] || peer.slice(0,8)) + ' warped. New system, same spark.');
+      }
+      break;
+
+    case 'build':
+      {
+        const key = update.planet + ':' + update.kind + ':' + Math.round(update.x) + ':' + Math.round(update.y);
+        if (!shared.built.some(b => b._key === key)) {
+          const entry = { planet: update.planet, kind: update.kind, x: update.x, y: update.y, by: peer, at: update.at, _key: key };
+          shared.built.push(entry);
+          // Also keep local `built` in sync if structure is on current or any visited planet.
+          if (!built.some(b => b.planet === entry.planet && b.kind === entry.kind && Math.hypot(b.x - entry.x, b.y - entry.y) < 2)) {
+            built.push({ planet: entry.planet, kind: entry.kind, x: entry.x, y: entry.y, _shared: true });
+          }
+        }
+      }
+      break;
+
+    case 'gather':
+      if (update.planet && Array.isArray(update.indices)) {
+        const taken = shared.taken[update.planet] || (shared.taken[update.planet] = {});
+        for (const idx of update.indices) taken[idx] = peer;
+        // Sync current surface nodes if we're on that planet.
+        if (surface && surface.name === update.planet) {
+          for (const idx of update.indices) {
+            if (surface.nodes[idx]) surface.nodes[idx].taken = true;
+          }
+        }
+      }
+      break;
+
+    case 'presence':
+      if (update.mode && update.planet !== undefined) {
+        shared.presence[peer] = { mode: update.mode, planet: update.planet, at: update.at };
+      }
+      break;
+  }
+  renderCrew();
+  stats();
+}
+
+function initShared() {
+  if (!(typeof window !== 'undefined' && window.webxdc && window.webxdc.setUpdateListener)) return;
+  window.webxdc.setUpdateListener((update) => {
+    updatesQueue.push(update.payload);
+    mergeShared(update.payload);
+  });
+
+  // Say hello and claim a seed if none exists yet.
+  const now = Date.now();
+  if (shared.seed === null) {
+    shared.seed = seed;
+    shared.seedClaimedAt = now;
+    shared.seedClaimedBy = selfAddr;
+    sendShared('seed', { seed, claimedAt: now, name: selfName });
+  }
+  sendShared('hello', { name: selfName });
+  setInterval(() => sendPresence(), 15000);
+  sendPresence();
+}
+
+function sendPresence() {
+  sendShared('presence', { mode, planet: surface ? surface.name : null });
+}
+
+function renderCrew() {
+  const names = Object.entries(shared.members).map(([addr, name]) => {
+    const p = shared.presence[addr];
+    const loc = p ? (p.mode === 'space' ? 'space' : p.planet || 'space') : 'away';
+    return (name || addr.slice(0, 8)) + ' · ' + loc;
+  });
+  document.getElementById('crewlist').innerHTML = names.length ? names.join('<br>') : 'solo';
+}
+
 function msg(s){document.getElementById('msg').textContent=s}
 function stats(){const inv_s=Object.entries(inv).filter(([,v])=>v>0).map(([k,v])=>k+' '+v).join(' · ')||'empty satchel';
  document.getElementById('stats').innerHTML=(mode==='space'?'In space — system seed '+seed:'On '+surface.name)+'<br>'+inv_s+'<br>structures built: '+built.length}
@@ -36,27 +169,51 @@ function system(s){const r=rng(s);planets=[];stars=Array.from({length:260},()=>(
  for(let i=0;i<n;i++){const name=(SYL[r()*20|0]+SYL[r()*20|0]).replace(/^./,c=>c.toUpperCase());
   planets.push({name,x:(r()-.5)*2600,y:(r()-.5)*2600,r:70+r()*110,hue:r()*360|0,hue2:r()*360|0,
    res:RES[r()*RES.length|0],rings:r()<.4,seed:(r()*1e9)|0,visited:false});}
+ // Apply shared built structures to local `built`.
+ built = built.filter(b => !b._shared);
+ for (const b of shared.built) {
+   if (!built.some(x => x.planet === b.planet && x.kind === b.kind && Math.hypot(x.x - b.x, x.y - b.y) < 2)) {
+     built.push({ planet: b.planet, kind: b.kind, x: b.x, y: b.y, _shared: true });
+   }
+ }
  ship={x:0,y:0,vx:0,vy:0,a:-1.57};mode='space';stats();}
 function land(p){mode='surface';p.visited=true;const r=rng(p.seed);
  surface={...p,nodes:Array.from({length:26},()=>({x:r()*2400-1200,y:r()*1600-800,taken:false})),
   flora:Array.from({length:60},()=>({x:r()*2400-1200,y:r()*1600-800,h:14+r()*30}))};
- walker={x:0,y:60};msg('Landed on '+p.name+' — gather '+p.res+', build something that stays.');stats();}
+ // Mark nodes already taken by crew.
+ const taken = shared.taken[surface.name] || {};
+ for (let i = 0; i < surface.nodes.length; i++) {
+   if (taken[i]) surface.nodes[i].taken = true;
+ }
+ walker={x:0,y:60};msg('Landed on '+p.name+' — gather '+p.res+', build something that stays.');stats();sendPresence();}
 function act(){if(mode==='space'){const p=planets.find(p=>Math.hypot(p.x-ship.x,p.y-ship.y)<p.r+46);
    if(p)land(p);else msg('No world in landing range — fly closer.');}
  else{const n=surface.nodes.find(n=>!n.taken&&Math.hypot(n.x-walker.x,n.y-walker.y)<52);
-   if(n){n.taken=true;inv[surface.res]=(inv[surface.res]||0)+3;msg('+3 '+surface.res);stats();}
-   else{mode='space';msg('Back in space. '+surface.name+' keeps what you built.');stats();}}}
+   if(n){n.taken=true;inv[surface.res]=(inv[surface.res]||0)+3;
+    const idx = surface.nodes.indexOf(n);
+    const taken = shared.taken[surface.name] || (shared.taken[surface.name] = {});
+    taken[idx] = selfAddr;
+    sendShared('gather', { planet: surface.name, indices: [idx] });
+    msg('+3 '+surface.res);stats();}
+   else{mode='space';msg('Back in space. '+surface.name+' keeps what you built.');stats();sendPresence();}}}
 const BUILDS=[['shelter',6],['beacon',4],['garden',5],['lantern post',2]];
 function build(){if(mode!=='surface'){msg('Land first — building needs ground.');return}
  const total=Object.values(inv).reduce((a,b)=>a+b,0);
  const b=BUILDS.find(([,c])=>total>=c);
  if(!b){msg('Need at least 2 resources — gather glowing nodes (G).');return}
  let cost=b[1];for(const k in inv){const take=Math.min(inv[k],cost);inv[k]-=take;cost-=take;if(!cost)break}
- built.push({planet:surface.name,kind:b[0],x:walker.x,y:walker.y});
+ const entry={planet:surface.name,kind:b[0],x:walker.x,y:walker.y};
+ built.push(entry);
+ sendShared('build', entry);
  msg('Built a '+b[0]+' on '+surface.name+'. It stays.');stats();}
 document.getElementById('act').onclick=act;
 document.getElementById('build').onclick=build;
-document.getElementById('warp').onclick=()=>{seed=(Math.random()*1e9)|0;system(seed);msg('Warped. New system, same spark.');};
+document.getElementById('warp').onclick=()=>{
+  seed=(Math.random()*1e9)|0;
+  system(seed);
+  sendShared('warp', { seed });
+  msg('Warped. New system, same spark.');
+};
 addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=1;
  if(e.key.toLowerCase()==='e'||e.key.toLowerCase()==='g')act();
  if(e.key.toLowerCase()==='b')build();});
@@ -128,5 +285,7 @@ function draw(){ctx.fillStyle='#070b1e';ctx.fillRect(0,0,W,H);
   ctx.fillStyle=wg;ctx.beginPath();ctx.arc(W/2,H/2-bob,30,0,6.29);ctx.fill();
   ctx.fillStyle='#fff3d0';ctx.beginPath();ctx.arc(W/2,H/2-bob,8,0,6.29);ctx.fill();}
 }
-system(seed);step();
+initShared();
+system(seed);
+step();
 </script></body></html>
