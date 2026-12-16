@@ -40,6 +40,7 @@ let shared = {
   version: SHARED_VERSION,
   seed: null,           // agreed system seed; first claim wins
   seedClaimedAt: null,  // timestamp for tie-breaking
+  seedClaimedBy: null,  // addr for deterministic tie-breaking on equal timestamps
   warps: [],            // {seed, by, at}
   built: [],            // {planet, kind, x, y, by, at}
   taken: {},            // planetName -> Set of node indices, stored as object keys
@@ -66,10 +67,13 @@ function mergeShared(update) {
       break;
 
     case 'seed':
-      // First claim wins; tie-break by earlier timestamp.
-      if (shared.seed === null || (update.seed !== undefined && update.claimedAt < shared.seedClaimedAt)) {
+      // First claim wins; tie-break by (claimedAt, address) to survive equal timestamps / clock skew.
+      if (shared.seed === null || (update.seed !== undefined &&
+          (update.claimedAt < shared.seedClaimedAt ||
+           (update.claimedAt === shared.seedClaimedAt && update.by < shared.seedClaimedBy)))) {
         shared.seed = update.seed;
         shared.seedClaimedAt = update.claimedAt;
+        shared.seedClaimedBy = update.by;
         if (seed !== shared.seed) {
           seed = shared.seed;
           system(seed);
@@ -136,6 +140,7 @@ function initShared() {
   if (shared.seed === null) {
     shared.seed = seed;
     shared.seedClaimedAt = now;
+    shared.seedClaimedBy = selfAddr;
     sendShared('seed', { seed, claimedAt: now, name: selfName });
   }
   sendShared('hello', { name: selfName });
