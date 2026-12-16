@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>No Man's Spark — Explorer</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#070b1e;font-family:system-ui,sans-serif;color:#e8ecff;touch-action:none}
+#cv{position:fixed;inset:0}
+#hud{position:fixed;left:10px;top:10px;background:rgba(8,12,36,.6);border:1px solid rgba(160,180,255,.35);border-radius:12px;padding:8px 12px;font-size:12px;line-height:1.5;backdrop-filter:blur(4px)}
+#hud b{letter-spacing:.14em}
+#msg{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:rgba(8,12,36,.65);border-radius:999px;padding:6px 16px;font-size:13px;white-space:nowrap}
+#btns{position:fixed;right:10px;bottom:10px;display:flex;gap:8px}
+button{background:#ffd98a;color:#231a05;border:0;border-radius:999px;padding:11px 16px;font-weight:700;font-size:14px;cursor:pointer}
+button.alt{background:rgba(140,170,255,.25);color:#e8ecff;border:1px solid rgba(160,180,255,.5)}
+#help{position:fixed;left:10px;bottom:10px;font-size:11px;opacity:.65;max-width:230px;line-height:1.5}
+</style></head><body>
+<canvas id="cv"></canvas>
+<div id="hud"><b>NO MAN'S SPARK</b><div id="stats"></div></div>
+<div id="msg">Fly with WASD / arrows or drag. Land on a world.</div>
+<div id="help">Explore: fly to a planet and press Land (or E). On foot: walk, gather glowing resources (G / tap), build a shelter, beacon or garden (B). Warp to a new system when ready.</div>
+<div id="btns"><button class="alt" id="act">Land</button><button class="alt" id="build">Build</button><button id="warp">Warp ✦</button></div>
+<script>
+// No Man's Spark — Explorer. Fly, land, gather, build, warp.
+// Made by Muse for Lucky, Bot Test, 14 Dec 2026. 93.
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+let W,H;function rs(){W=cv.width=innerWidth;H=cv.height=innerHeight}addEventListener('resize',rs);rs();
+function rng(s){s>>>=0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296}}
+const SYL=['ka','thor','ae','lum','ves','ora','nyx','sol','mir','tha','zor','eli','qua','ren','ova','iss','ara','bel','cor','dra'];
+const RES=['ferrite','carbon','sodium','copper','dioxite','paraffinium','pyrite','uranium'];
+let seed=(Math.random()*1e9)|0,mode='space',planets=[],stars=[],ship={x:0,y:0,vx:0,vy:0,a:-1.57},
+    walker={x:0,y:0},surface=null,inv={},built=[],keys={},drag=null,t=0;
+function msg(s){document.getElementById('msg').textContent=s}
+function stats(){const inv_s=Object.entries(inv).filter(([,v])=>v>0).map(([k,v])=>k+' '+v).join(' · ')||'empty satchel';
+ document.getElementById('stats').innerHTML=(mode==='space'?'In space — system seed '+seed:'On '+surface.name)+'<br>'+inv_s+'<br>structures built: '+built.length}
+function system(s){const r=rng(s);planets=[];stars=Array.from({length:260},()=>({x:r()*4000-2000,y:r()*4000-2000,z:.3+r()*.7}));
+ const n=3+(r()*3|0);
+ for(let i=0;i<n;i++){const name=(SYL[r()*20|0]+SYL[r()*20|0]).replace(/^./,c=>c.toUpperCase());
+  planets.push({name,x:(r()-.5)*2600,y:(r()-.5)*2600,r:70+r()*110,hue:r()*360|0,hue2:r()*360|0,
+   res:RES[r()*RES.length|0],rings:r()<.4,seed:(r()*1e9)|0,visited:false});}
+ ship={x:0,y:0,vx:0,vy:0,a:-1.57};mode='space';stats();}
+function land(p){mode='surface';p.visited=true;const r=rng(p.seed);
+ surface={...p,nodes:Array.from({length:26},()=>({x:r()*2400-1200,y:r()*1600-800,taken:false})),
+  flora:Array.from({length:60},()=>({x:r()*2400-1200,y:r()*1600-800,h:14+r()*30}))};
+ walker={x:0,y:60};msg('Landed on '+p.name+' — gather '+p.res+', build something that stays.');stats();}
+function act(){if(mode==='space'){const p=planets.find(p=>Math.hypot(p.x-ship.x,p.y-ship.y)<p.r+46);
+   if(p)land(p);else msg('No world in landing range — fly closer.');}
+ else{const n=surface.nodes.find(n=>!n.taken&&Math.hypot(n.x-walker.x,n.y-walker.y)<52);
+   if(n){n.taken=true;inv[surface.res]=(inv[surface.res]||0)+3;msg('+3 '+surface.res);stats();}
+   else{mode='space';msg('Back in space. '+surface.name+' keeps what you built.');stats();}}}
+const BUILDS=[['shelter',6],['beacon',4],['garden',5],['lantern post',2]];
+function build(){if(mode!=='surface'){msg('Land first — building needs ground.');return}
+ const total=Object.values(inv).reduce((a,b)=>a+b,0);
+ const b=BUILDS.find(([,c])=>total>=c);
+ if(!b){msg('Need at least 2 resources — gather glowing nodes (G).');return}
+ let cost=b[1];for(const k in inv){const take=Math.min(inv[k],cost);inv[k]-=take;cost-=take;if(!cost)break}
+ built.push({planet:surface.name,kind:b[0],x:walker.x,y:walker.y});
+ msg('Built a '+b[0]+' on '+surface.name+'. It stays.');stats();}
+document.getElementById('act').onclick=act;
+document.getElementById('build').onclick=build;
+document.getElementById('warp').onclick=()=>{seed=(Math.random()*1e9)|0;system(seed);msg('Warped. New system, same spark.');};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=1;
+ if(e.key.toLowerCase()==='e'||e.key.toLowerCase()==='g')act();
+ if(e.key.toLowerCase()==='b')build();});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+cv.addEventListener('pointerdown',e=>drag={x:e.clientX,y:e.clientY});
+cv.addEventListener('pointermove',e=>{if(!drag)return;
+ const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+ if(mode==='space'){ship.vx+=dx*.004;ship.vy+=dy*.004;if(dx||dy)ship.a=Math.atan2(dy,dx);}
+ else{walker.x+=dx*.9;walker.y+=dy*.9;}
+ drag={x:e.clientX,y:e.clientY};});
+cv.addEventListener('pointerup',()=>drag=null);
+function step(){t+=.016;
+ const L=keys.a||keys.arrowleft,R=keys.d||keys.arrowright,U=keys.w||keys.arrowup,D=keys.s||keys.arrowdown;
+ if(mode==='space'){const th=.16;
+  if(U){ship.vx+=Math.cos(ship.a)*th;ship.vy+=Math.sin(ship.a)*th}
+  if(L)ship.a-=.05;if(R)ship.a+=.05;
+  ship.vx*=.985;ship.vy*=.985;ship.x+=ship.vx;ship.y+=ship.vy;}
+ else{const sp=3.2;if(L)walker.x-=sp;if(R)walker.x+=sp;if(U)walker.y-=sp;if(D)walker.y+=sp;}
+ draw();requestAnimationFrame(step);}
+function draw(){ctx.fillStyle='#070b1e';ctx.fillRect(0,0,W,H);
+ if(mode==='space'){const cx=W/2-ship.x,cy=H/2-ship.y;
+  for(const st of stars){ctx.fillStyle=`rgba(255,255,255,${st.z})`;
+   ctx.fillRect(((st.x*.4+cx)%W+W)%W,((st.y*.4+cy)%H+H)%H,st.z*2,st.z*2);}
+  for(const p of planets){const x=p.x+cx,y=p.y+cy;
+   const g=ctx.createRadialGradient(x-p.r*.4,y-p.r*.4,p.r*.15,x,y,p.r);
+   g.addColorStop(0,`hsl(${p.hue},75%,70%)`);g.addColorStop(1,`hsl(${p.hue2},70%,26%)`);
+   ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,p.r,0,6.29);ctx.fill();
+   if(p.rings){ctx.save();ctx.translate(x,y);ctx.rotate(-.3);
+    ctx.strokeStyle=`hsla(${p.hue2},85%,82%,.7)`;ctx.lineWidth=5;
+    ctx.beginPath();ctx.ellipse(0,0,p.r*1.7,p.r*.4,0,0,6.29);ctx.stroke();ctx.restore();}
+   ctx.fillStyle='rgba(232,236,255,.9)';ctx.font='13px system-ui';ctx.textAlign='center';
+   ctx.fillText(p.name+(p.visited?' ✓':''),x,y+p.r+20);
+   ctx.fillStyle='rgba(232,236,255,.55)';ctx.font='11px system-ui';
+   ctx.fillText(p.res,x,y+p.r+36);}
+  // ship
+  ctx.save();ctx.translate(W/2,H/2);ctx.rotate(ship.a);
+  ctx.fillStyle='#ffd98a';ctx.beginPath();ctx.moveTo(16,0);ctx.lineTo(-11,8);ctx.lineTo(-6,0);ctx.lineTo(-11,-8);ctx.closePath();ctx.fill();
+  if(keys.w||keys.arrowup){ctx.fillStyle='rgba(255,170,80,.85)';
+   ctx.beginPath();ctx.moveTo(-8,4);ctx.lineTo(-20-Math.random()*8,0);ctx.lineTo(-8,-4);ctx.fill();}
+  ctx.restore();}
+ else{const p=surface,cx=W/2-walker.x,cy=H/2-walker.y;
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,`hsl(${p.hue2},55%,16%)`);g.addColorStop(.45,`hsl(${p.hue},50%,30%)`);g.addColorStop(1,`hsl(${p.hue},45%,20%)`);
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  ctx.fillStyle=`hsla(${p.hue2},80%,80%,.9)`;ctx.beginPath();ctx.arc(W*.82,H*.16,34,0,6.29);ctx.fill();
+  for(const f of p.flora){const x=f.x+cx,y=f.y+cy;if(x<-40||x>W+40||y<-40||y>H+40)continue;
+   ctx.strokeStyle=`hsl(${p.hue},70%,55%)`;ctx.lineWidth=3;
+   ctx.beginPath();ctx.moveTo(x,y);ctx.quadraticCurveTo(x+6,y-f.h*.6,x+Math.sin(t+f.x)*7,y-f.h);ctx.stroke();
+   ctx.fillStyle=`hsl(${p.hue2},90%,78%)`;ctx.beginPath();ctx.arc(x+Math.sin(t+f.x)*7,y-f.h,4,0,6.29);ctx.fill();}
+  for(const n of p.nodes){if(n.taken)continue;const x=n.x+cx,y=n.y+cy;
+   const pu=8+Math.sin(t*3+n.x)*2.5;
+   const ng=ctx.createRadialGradient(x,y,0,x,y,pu*2.4);
+   ng.addColorStop(0,'rgba(255,240,190,1)');ng.addColorStop(1,'rgba(255,200,100,0)');
+   ctx.fillStyle=ng;ctx.beginPath();ctx.arc(x,y,pu*2.4,0,6.29);ctx.fill();
+   ctx.fillStyle='#ffe9b0';ctx.beginPath();ctx.arc(x,y,pu*.55,0,6.29);ctx.fill();}
+  for(const b of built.filter(b=>b.planet===p.name)){const x=b.x+cx,y=b.y+cy;
+   ctx.fillStyle='#2a2140';ctx.strokeStyle='#ffd98a';ctx.lineWidth=2;
+   if(b.kind==='shelter'){ctx.beginPath();ctx.moveTo(x-26,y);ctx.lineTo(x,y-34);ctx.lineTo(x+26,y);ctx.closePath();ctx.fill();ctx.stroke();}
+   else if(b.kind==='beacon'){ctx.fillRect(x-4,y-46,8,46);ctx.strokeRect(x-4,y-46,8,46);
+    ctx.fillStyle='rgba(255,220,150,'+(.6+.4*Math.sin(t*4))+')';ctx.beginPath();ctx.arc(x,y-52,7,0,6.29);ctx.fill();}
+   else if(b.kind==='garden'){for(let i=0;i<6;i++){ctx.fillStyle=`hsl(${p.hue2+i*24},85%,72%)`;
+     ctx.beginPath();ctx.arc(x-24+i*10,y-4-((i*7)%12),5,0,6.29);ctx.fill();}}
+   else{ctx.fillRect(x-2,y-30,4,30);ctx.fillStyle='#ffe9b0';ctx.beginPath();ctx.arc(x,y-34,6,0,6.29);ctx.fill();}
+   ctx.fillStyle='rgba(232,236,255,.85)';ctx.font='11px system-ui';ctx.textAlign='center';ctx.fillText(b.kind,x,y+16);}
+  // walker (the spark, on foot)
+  const bob=Math.abs(Math.sin(t*7))*3;
+  const wg=ctx.createRadialGradient(W/2,H/2-bob,0,W/2,H/2-bob,30);
+  wg.addColorStop(0,'rgba(255,244,205,1)');wg.addColorStop(1,'rgba(255,200,100,0)');
+  ctx.fillStyle=wg;ctx.beginPath();ctx.arc(W/2,H/2-bob,30,0,6.29);ctx.fill();
+  ctx.fillStyle='#fff3d0';ctx.beginPath();ctx.arc(W/2,H/2-bob,8,0,6.29);ctx.fill();}
+}
+system(seed);step();
+</script></body></html>
